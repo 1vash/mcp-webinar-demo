@@ -248,146 +248,154 @@ In this project, all servers use **stdio transport** (stdin/stdout), but MCP sup
 - Provides contextual data through resources
 - Returns results in MCP format
 
-**Example Servers in This Project**:
-
-1. **Filesystem Server** (NPM package: `@modelcontextprotocol/server-filesystem`)
-   - Tools: `read_file`, `write_file`, `list_directory`, etc.
-   - Allows the AI to read and write files in the configured directory
-
-2. **Task Manager Server** (`task_manager_server.py` - Custom Python implementation)
-   - Tools: `add_task`, `list_tasks`, `complete_task`
-   - In-memory task management system
-
-3. **Airbnb Server** (NPM package: `@openbnb/mcp-server-airbnb`)
-   - Tools: `airbnb_search_listings`
-   - Search Airbnb properties and listings
-
-**Key Code** (task_manager_server.py:13-58):
+**Key Code** (task_manager_server.py:31-71):
 ```python
-# Create MCP server
-app = Server("task-manager")
-
-@app.list_tools()
-async def list_tools() -> list[Tool]:
-    """Define tools that AI can use"""
+@server.list_tools()
+async def list_tools() -> list[types.Tool]:
+    """List available tools"""
     return [
-        Tool(
-            name="add_task",
-            description="Add a new task to the task list",
+        types.Tool(
+            name="create_task",
+            description="Create a new task with a description and priority",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "description": "The task description"},
+                    "description": {"type": "string"},
                     "priority": {"type": "string", "enum": ["low", "medium", "high"]}
                 },
-                "required": ["task"]
+                "required": ["description", "priority"]
             }
         ),
-        # ... list_tasks, complete_task
+        types.Tool(
+            name="list_tasks",
+            description="List all tasks"
+        )
     ]
 
-@app.call_tool()
-async def call_tool(name: str, arguments: dict) -> list[TextContent]:
-    """Handle tool calls from AI"""
-    if name == "add_task":
-        task = {"id": len(tasks) + 1, "task": arguments["task"], ...}
+@server.call_tool()
+async def call_tool(name: str, arguments: dict | None = None) -> list[types.TextContent]:
+    """Execute a tool"""
+    if name == "create_task":
+        task = Task(
+            description=arguments["description"],
+            priority=arguments["priority"]
+        )
         tasks.append(task)
-        return [TextContent(type="text", text=f"✅ Task added successfully!")]
+        return [types.TextContent(type="text", text=f"Task created: {task}")]
 ```
 
-**Think of it as**: Specialized workers, each expert in their domain (files, tasks, web search, etc.).
+**Key Features**:
+- **Schema definition**: Tools have well-defined input/output schemas
+- **Type safety**: MCP enforces structured communication
+- **Isolation**: Each server runs independently
+
+**Think of it as**: A specialized worker that provides specific capabilities and follows the MCP communication protocol.
 
 ---
 
 ## How They Work Together
 
-### Flow Example: User asks "Create a task to buy milk"
-
-1. **USER** types: "Create a task to buy milk"
-2. **MAIN.PY** receives input, forwards to LLM AGENT
-3. **LLM AGENT** sends to OpenAI API with available tools
-4. **LLM (GPT-4o-mini)** analyzes and decides:
-   - "I should use add_task tool with task='Buy milk', priority='medium'"
-5. **LLM AGENT** receives function call request
-6. **LLM AGENT** calls `MCP HOST.call_tool('add_task', {...})`
-7. **MCP HOST** identifies which server has 'add_task' (task-manager)
-8. **MCP CLIENT (ClientSession)** sends request to Task Manager MCP SERVER
-9. **MCP SERVER** executes add_task logic, adds to in-memory list
-10. **MCP SERVER** returns result "✅ Task added successfully! ID: 1"
-11. **MCP HOST** returns result to LLM AGENT
-12. **LLM AGENT** sends result back to LLM for final response
-13. **LLM** formulates response: "I've created a task to buy milk"
-14. **LLM AGENT** returns response to MAIN.PY
-15. **MAIN.PY** displays to USER
-
-### Code Flow:
-
-**main.py** (main chat loop):
+**1. Initialization** (`main.py`):
 ```python
-# User input (main.py:81)
-user_input = input("You: ")
-
-# Forward to LLM Agent (main.py:93)
-response = await agent.chat(user_input)
-
-# Display response (main.py:95)
-print(f"AI Agent: {response}")
+# Load config, connect to servers, initialize agent
+host = MCPHost()
+await host.connect_to_servers(config, os.environ)
+agent = LLMAgent(mcp_host=host, api_key=api_key)
 ```
 
-**agent.py** (LLM reasoning and tool orchestration):
+**2. User Input** (`main.py` → `agent.py`):
 ```python
-# Add user message (agent.py:46)
-self.messages.append({"role": "user", "content": user_input})
+user_input = input("You: ")
+response = await agent.chat(user_input)
+```
 
-# Call GPT with tools (agent.py:52-57)
+**3. Tool Discovery** (`agent.py` ← `mcp_host.py`):
+```python
+# Agent gets all available tools from MCP Host
+openai_tools = self.mcp_host.get_tools_for_openai()
+
+# Calls GPT with tools as function calling options
 response = self.client.chat.completions.create(
     model=self.model,
     messages=self.messages,
-    tools=openai_tools,  # MCP tools converted to OpenAI format
+    tools=openai_tools,
     tool_choice="auto"
 )
-
-# Multi-turn orchestration (agent.py:66-99)
-while response_message.tool_calls:
-    # Execute tool via MCP Host (agent.py:79)
-    result = await self.mcp_host.call_tool(function_name, function_args)
-
-    # Get next response (may include more tool calls)
-    next_response = self.client.chat.completions.create(...)
 ```
 
-**mcp_host.py** (routing tool calls to servers):
+**4. Tool Execution** (`agent.py` → `mcp_host.py` → MCP Server):
 ```python
-# call_tool implementation (mcp_host.py:124-140)
-async def call_tool(self, tool_name: str, arguments: dict):
-    # Find which server has this tool
-    server_name = self.tool_to_server.get(tool_name)
-    session = self.sessions[server_name]  # MCP Client session
+# Agent executes tool via MCP Host
+result = await self.mcp_host.call_tool(function_name, function_args)
 
-    # Call MCP Server via ClientSession
-    result = await session.call_tool(tool_name, arguments)
-    return result
+# MCP Host routes to correct server
+session = self.sessions[server_name]
+result = await session.call_tool(tool_name, arguments)
+```
+
+**5. Multi-turn Orchestration** (`agent.py`):
+```python
+# Continue until no more tool calls needed
+for iteration in range(max_iterations):
+    if not response_message.tool_calls:
+        break
+    # Execute tools and get next response
+```
+
+**Example Flow**:
+```
+User: "Create a task to buy groceries with high priority"
+  ↓
+LLM Agent: Analyzes input, decides to use "create_task" tool
+  ↓
+MCP Host: Routes to task-manager server
+  ↓
+Task Manager Server: Creates task, returns confirmation
+  ↓
+LLM Agent: Formats response for user
+  ↓
+Output: "I've created a high priority task: 'buy groceries'"
 ```
 
 ---
 
 ## Key Concepts
 
-### MCP Protocol Design
+### Transport Layers
 
-MCP follows a **layered architecture** with two distinct layers:
+MCP supports two main transport mechanisms:
 
-**1. Data Layer** (Protocol Level)
-- Implements JSON-RPC 2.0 messaging protocol
-- Handles lifecycle management (initialization, capability negotiation)
-- Manages core primitives (tools, resources, prompts, sampling, elicitation, logging)
-- Ensures protocol version compatibility between clients and servers
+1. **stdio (Standard Input/Output)**:
+   - Used for local servers (like our Python task manager)
+   - Communicates via stdin/stdout streams
+   - Perfect for spawning local processes
 
-**2. Transport Layer** (Communication Level)
-- Manages communication channels and authentication
-- Supports multiple transport mechanisms:
-  - **Stdio transport**: Direct process communication via stdin/stdout (used in this demo)
-  - **Streamable HTTP transport**: HTTP POST with optional Server-Sent Events for remote servers
+2. **HTTP**:
+   - Used for remote servers
+   - Standard HTTP requests/responses
+   - Can include Server-Sent Events for streaming
+
+Example stdio configuration:
+```json
+{
+  "command": "python",
+  "args": ["./task_manager_server.py"]
+}
+```
+
+**Transport vs Protocol**:
+- **Transport**: How data is moved (stdio, HTTP)
+- **Protocol**: What data format is used (MCP messages)
+
+Think of it like mail delivery:
+- **Transport**: Truck, plane, bicycle (how the letter travels)
+- **Protocol**: Envelope format, addressing standards (what the letter looks like)
+
+MCP can use different transports but always uses the same protocol format:
+- **stdio transport**: JSON-RPC over stdin/stdout for local servers
+- **HTTP transport**: JSON-RPC over HTTP for remote servers
+- **SSE (Server-Sent Events)**: JSON-RPC over HTTP with streaming capability
+- **Streamable HTTP transport**: HTTP POST with optional Server-Sent Events for remote servers
 
 This separation allows MCP to work with different communication channels while maintaining a consistent protocol.
 
@@ -608,10 +616,12 @@ You: Show me the list of tasks available
 
 ```
 .
-   mcp_host.py              # MCP Host + Client implementation
-   task_manager_server.py   # Custom MCP Server (todo)
-   mcp_config.json          # Server configuration
-   README.md                # This file
+├── main.py                  # Entry point and orchestration
+├── agent.py                 # LLM Agent implementation
+├── mcp_host.py              # MCP Host + Client implementation
+├── task_manager_server.py   # Custom MCP Server (todo)
+├── mcp_config.json          # Server configuration
+└── README.md                # This file
 ```
 
 ---
