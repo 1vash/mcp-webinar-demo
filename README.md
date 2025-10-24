@@ -2,6 +2,22 @@
 
 This project demonstrates the **Model Context Protocol (MCP)** architecture with a practical implementation connecting an LLM (GPT) to multiple tool servers.
 
+## Table of Contents
+
+- [Architecture Overview](#architecture-overview)
+- [Core Components Explained](#core-components-explained)
+  - [Main Entry Point](#0-main-entry-point-mainpy)
+  - [LLM Agent](#1-llm-agent-agentpy)
+  - [MCP Host](#2-mcp-host-mcp_hostpy)
+  - [MCP Client](#3-mcp-client-inside-mcp-host)
+  - [MCP Server](#4-mcp-server-eg-task_manager_serverpy)
+- [How They Work Together](#how-they-work-together)
+- [Key Concepts](#key-concepts)
+- [Running the Demo](#running-the-demo)
+- [Project Structure](#project-structure)
+
+---
+
 ## Architecture Overview
 
 ```
@@ -287,38 +303,22 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
 ### Flow Example: User asks "Create a task to buy milk"
 
-```
-1. USER types: "Create a task to buy milk"
-   �
-2. MAIN.PY receives input, forwards to LLM AGENT
-   �
-3. LLM AGENT sends to OpenAI API with available tools
-   �
-4. LLM (GPT-4o-mini) analyzes and decides:
-   "I should use add_task tool with task='Buy milk', priority='medium'"
-   �
-5. LLM AGENT receives function call request
-   �
-6. LLM AGENT calls MCP HOST.call_tool('add_task', {...})
-   �
-7. MCP HOST identifies which server has 'add_task' (task-manager)
-   �
-8. MCP CLIENT (ClientSession) sends request to Task Manager MCP SERVER
-   �
-9. MCP SERVER executes add_task logic, adds to in-memory list
-   �
-10. MCP SERVER returns result "✅ Task added successfully! ID: 1"
-    �
-11. MCP HOST returns result to LLM AGENT
-    �
-12. LLM AGENT sends result back to LLM for final response
-    �
-13. LLM formulates response: "I've created a task to buy milk"
-    �
-14. LLM AGENT returns response to MAIN.PY
-    �
-15. MAIN.PY displays to USER
-```
+1. **USER** types: "Create a task to buy milk"
+2. **MAIN.PY** receives input, forwards to LLM AGENT
+3. **LLM AGENT** sends to OpenAI API with available tools
+4. **LLM (GPT-4o-mini)** analyzes and decides:
+   - "I should use add_task tool with task='Buy milk', priority='medium'"
+5. **LLM AGENT** receives function call request
+6. **LLM AGENT** calls `MCP HOST.call_tool('add_task', {...})`
+7. **MCP HOST** identifies which server has 'add_task' (task-manager)
+8. **MCP CLIENT (ClientSession)** sends request to Task Manager MCP SERVER
+9. **MCP SERVER** executes add_task logic, adds to in-memory list
+10. **MCP SERVER** returns result "✅ Task added successfully! ID: 1"
+11. **MCP HOST** returns result to LLM AGENT
+12. **LLM AGENT** sends result back to LLM for final response
+13. **LLM** formulates response: "I've created a task to buy milk"
+14. **LLM AGENT** returns response to MAIN.PY
+15. **MAIN.PY** displays to USER
 
 ### Code Flow:
 
@@ -395,18 +395,14 @@ This separation allows MCP to work with different communication channels while m
 
 ### MCP Terminology: Host, Client, and Sessions
 
-**In MCP terminology:**
+**Core Definitions:**
 
-- **MCP Host** = Your application (the `MCPHost` class in `mcp_host.py`)
-- **MCP Client** = The client library/package (`mcp`) that handles MCP protocol communication
-- **ClientSession** = A session connection to one specific MCP server
+- **MCP Host**: Your application (the `MCPHost` class in `mcp_host.py`)
+- **MCP Client**: The client library/package (`mcp`) that handles MCP protocol communication
+- **ClientSession**: A session connection to one specific MCP server
 
-**In MCP terminology FE/BE:**
+**Architecture:**
 
-- **MCP Client** = Standardized frontend/interface for requesting tools
-- **MCP Server** = Standardized backend for providing tools
-
-**The structure is:**
 ```
 MCP Host (your application)
 └── MCP Client (the mcp package/library)
@@ -415,98 +411,45 @@ MCP Host (your application)
     └── ClientSession #3 → MCP Server #3 (airbnb)
 ```
 
-**Key points:**
-- **One MCP Host** - Your main application (`MCPHost` class instance)
-- **One MCP Client** - The `mcp` package you import (provides `ClientSession`, `stdio_client`, etc.)
-- **Multiple ClientSessions** - One session per MCP server (each `ClientSession` in `self.sessions`)
+**In Practice:**
 
-**What is the MCP Client in your code?**
-
-The MCP Client isn't a single class - it's the **entire client-side implementation** from the `mcp` package:
+The MCP Client is the `mcp` package you import:
 
 ```python
-# Imports from the MCP Client library
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-```
 
-The MCP Client includes:
-- `ClientSession` - Manages MCP protocol conversation with one server
-- `stdio_client` - Creates the stdin/stdout communication channel (transport layer)
-- Protocol logic built into these classes
-
-**How it works in your code (mcp_host.py:48-50)**:
-```python
-# Create transport using MCP Client library
+# Create transport and session for each server
 stdio_transport = await stdio_client(server_params)
-
-# Create session using MCP Client library
 session = ClientSession(stdio, write)
-```
 
-**Code representation (mcp_host.py:34)**:
-```python
+# Store in your host
 self.sessions = {}  # server_name -> ClientSession
 ```
 
-Each `ClientSession` is a **session connection** to a specific server, all managed by your single MCP Client library within your MCP Host application.
+Each `ClientSession` connects to one specific MCP server.
 
 ---
 
-### Connection Management: Who Manages What?
+### Connection Management
 
-**Question**: Does MCP Host or MCP Client manage connections?
+The MCP Host manages all connections but delegates responsibilities:
 
-**Answer**: It depends on which connections!
+**MCP Host manages:**
+- OpenAI API connection (for LLM decisions)
+- User I/O (chat interface)
+- Cleanup lifecycle via `AsyncExitStack`
 
-#### Connection Ownership
-
-| Connection Type | Managed By | Purpose | Code Location |
-|----------------|------------|---------|---------------|
-| **MCP Server connections** | MCP Client (ClientSession) | Execute tools via MCP protocol | mcp_host.py:48-50 |
-| **OpenAI API connection** | MCP Host | Get LLM decisions/responses | mcp_host.py:128 |
-| **User I/O** | MCP Host | Chat interface | mcp_host.py:200 |
-
-#### How It Works
+**MCP Client (ClientSession) manages:**
+- Individual server connections via stdio
+- Tool execution requests to servers
 
 ```python
 class MCPHost:
     def __init__(self):
-        # Host owns the exit stack for cleanup
-        self.exit_stack = AsyncExitStack()
-        # Host stores the client sessions
-        self.sessions = {}  # server_name -> ClientSession
-
-    async def connect_to_server(self, ...):
-        # Host delegates MCP connection to ClientSession (MCP Client)
-        session = await self.exit_stack.enter_async_context(
-            ClientSession(...)  # ← MCP Client manages this connection
-        )
-        self.sessions[server_name] = session
-
-# Meanwhile, MCP Host directly manages OpenAI
-client = OpenAI(api_key=api_key)  # ← Host's connection to LLM
+        self.exit_stack = AsyncExitStack()  # Manages cleanup
+        self.sessions = {}                   # Stores ClientSessions
 ```
-
-#### Visual Representation
-
-```
-MCP HOST (owns everything)
-│
-├── OpenAI API Connection (managed directly by Host)
-│   └── client.chat.completions.create(...)
-│
-├── User I/O (managed directly by Host)
-│   └── input() / print()
-│
-└── MCP CLIENT (embedded component)
-    └── MCP Server Connections (delegated to Client)
-        ├── ClientSession("filesystem")
-        ├── ClientSession("todo")
-        └── ClientSession("airbnb")
-```
-
-**Summary**: MCP Host owns all connections but **delegates** MCP server connection management to its embedded MCP Client component (ClientSession). The Host directly handles OpenAI API and user interactions.
 
 ---
 
