@@ -1,0 +1,31 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/ivansh/Documents/work/Ciklum/ciklum-mcp-webinar-demo"],
+      "env": {},
+      "description": "Access files on your local system",
+      "enabled": true
+    },
+    "airbnb": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@openbnb/mcp-server-airbnb@latest",
+        "--ignore-robots-txt"
+      ],
+      "env": {},
+      "description": "Search Airbnb listings and properties",
+      "enabled": true
+    },
+    "task-manager": {
+      "command": "python",
+      "args": ["./task_manager_server.py"],
+      "env": {},
+      "description": "Our custom task manager - built by us!",
+      "enabled": true
+    }
+  },
+  "disabledServers": {
+  }
+}
