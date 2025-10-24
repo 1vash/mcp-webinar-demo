@@ -642,3 +642,12 @@ This demo showcases a complete MCP implementation with multiple layers:
 - The **MCP Client** (ClientSession) handles the protocol communication
 - Each server runs as a separate process communicating via stdin/stdout
 - Multi-turn orchestration allows the AI to chain multiple tool calls automatically
+
+---
+
+## Additional Learning Resources
+
+To learn more about the Model Context Protocol and explore community implementations:
+
+- **Official MCP Documentation**: [https://modelcontextprotocol.io/docs/getting-started/intro](https://modelcontextprotocol.io/docs/getting-started/intro) - Comprehensive guide to understanding and implementing MCP
+- **Anthropic's MCP GitHub Organization**: [https://github.com/modelcontextprotocol](https://github.com/modelcontextprotocol) - Official MCP repositories, reference implementations, and community servers
